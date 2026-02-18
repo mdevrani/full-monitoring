@@ -1,0 +1,103 @@
+##############################################################################
+# prometheus/alerts/infrastructure.yml
+# Infrastructure-level alerting rules
+##############################################################################
+
+groups:
+  - name: infrastructure
+    interval: 30s
+    rules:
+
+      # ── Node / Host ────────────────────────────────────────────────────
+
+      - alert: HighCPUUsage
+        expr: |
+          100 - (avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 85
+        for: 5m
+        labels:
+          severity: warning
+          category: infrastructure
+        annotations:
+          summary: "High CPU usage on {{ $labels.instance }}"
+          description: "CPU utilization is {{ $value | printf \"%.1f\" }}% on {{ $labels.instance }} (threshold: 85%)"
+          runbook: "https://wiki.myorg.com/runbooks/high-cpu"
+
+      - alert: CriticalCPUUsage
+        expr: |
+          100 - (avg by(instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100) > 95
+        for: 2m
+        labels:
+          severity: critical
+          category: infrastructure
+        annotations:
+          summary: "CRITICAL CPU on {{ $labels.instance }}"
+          description: "CPU utilization is {{ $value | printf \"%.1f\" }}% — immediate action required"
+          runbook: "https://wiki.myorg.com/runbooks/critical-cpu"
+
+      - alert: HighMemoryUsage
+        expr: |
+          (1 - node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes) * 100 > 85
+        for: 5m
+        labels:
+          severity: warning
+          category: infrastructure
+        annotations:
+          summary: "High memory usage on {{ $labels.instance }}"
+          description: "Memory utilization is {{ $value | printf \"%.1f\" }}% on {{ $labels.instance }}"
+
+      - alert: DiskSpaceLow
+        expr: |
+          (1 - node_filesystem_avail_bytes{fstype!="tmpfs",mountpoint!~"^/sys|^/proc"} /
+               node_filesystem_size_bytes{fstype!="tmpfs",mountpoint!~"^/sys|^/proc"}) * 100 > 80
+        for: 10m
+        labels:
+          severity: warning
+          category: infrastructure
+        annotations:
+          summary: "Disk space low on {{ $labels.instance }} ({{ $labels.mountpoint }})"
+          description: "{{ $value | printf \"%.1f\" }}% disk used. Free up space or expand volume."
+
+      - alert: DiskSpaceCritical
+        expr: |
+          (1 - node_filesystem_avail_bytes{fstype!="tmpfs",mountpoint!~"^/sys|^/proc"} /
+               node_filesystem_size_bytes{fstype!="tmpfs",mountpoint!~"^/sys|^/proc"}) * 100 > 95
+        for: 5m
+        labels:
+          severity: critical
+          category: infrastructure
+        annotations:
+          summary: "CRITICAL: Disk almost full on {{ $labels.instance }}"
+          description: "{{ $value | printf \"%.1f\" }}% used on {{ $labels.mountpoint }}"
+
+      - alert: DiskIOHigh
+        expr: |
+          rate(node_disk_io_time_seconds_total[5m]) > 0.9
+        for: 10m
+        labels:
+          severity: warning
+          category: infrastructure
+        annotations:
+          summary: "High disk I/O on {{ $labels.instance }}"
+          description: "Disk {{ $labels.device }} is saturated. Consider faster storage."
+
+      # ── Prometheus & Alertmanager self-health ──────────────────────────
+
+      - alert: PrometheusTargetDown
+        expr: up == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: observability
+        annotations:
+          summary: "Prometheus target down: {{ $labels.job }} / {{ $labels.instance }}"
+          description: "Target has been down for more than 1 minute."
+
+      - alert: PrometheusConfigReloadFailed
+        expr: prometheus_config_last_reload_successful != 1
+        for: 5m
+        labels:
+          severity: critical
+          category: observability
+        annotations:
+          summary: "Prometheus config reload failed"
+          description: "Check prometheus.yml syntax — last reload was unsuccessful."

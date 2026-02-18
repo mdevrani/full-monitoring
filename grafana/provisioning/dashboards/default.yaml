@@ -1,0 +1,19 @@
+##############################################################################
+# grafana/provisioning/dashboards/default.yaml
+# Tells Grafana where to find dashboard JSON files
+# Add new dashboards by dropping .json files in grafana/dashboards/
+##############################################################################
+
+apiVersion: 1
+
+providers:
+  - name: "default"
+    orgId: 1
+    type: file
+    disableDeletion: true        # Prevent accidental deletion via UI
+    editable: true               # Allow editing, but don't delete source files
+    updateIntervalSeconds: 10    # Poll for new/updated dashboard files
+    allowUiUpdates: false        # Changes must go through git
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: true   # Subdirectories become dashboard folders

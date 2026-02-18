@@ -1,0 +1,138 @@
+##############################################################################
+# prometheus/alerts/application.yml
+# Application & SLO alerting rules — error rate, latency, availability
+##############################################################################
+
+groups:
+  - name: application-slos
+    interval: 30s
+    rules:
+
+      # ── Error Rate ─────────────────────────────────────────────────────
+
+      - alert: HighErrorRate
+        expr: |
+          (
+            sum(rate(http_request_duration_seconds_count{status_code=~"5.."}[5m])) by (service)
+            /
+            sum(rate(http_request_duration_seconds_count[5m])) by (service)
+          ) * 100 > 5
+        for: 2m
+        labels:
+          severity: warning
+          category: slo
+        annotations:
+          summary: "High error rate on {{ $labels.service }}"
+          description: "Error rate is {{ $value | printf \"%.2f\" }}% (threshold: 5%)"
+          runbook: "https://wiki.myorg.com/runbooks/high-error-rate"
+
+      - alert: CriticalErrorRate
+        expr: |
+          (
+            sum(rate(http_request_duration_seconds_count{status_code=~"5.."}[5m])) by (service)
+            /
+            sum(rate(http_request_duration_seconds_count[5m])) by (service)
+          ) * 100 > 10
+        for: 1m
+        labels:
+          severity: critical
+          category: slo
+        annotations:
+          summary: "CRITICAL error rate on {{ $labels.service }}"
+          description: "Error rate is {{ $value | printf \"%.2f\" }}% — SLO breach imminent"
+
+      # ── Latency ───────────────────────────────────────────────────────
+
+      - alert: HighLatencyP99
+        expr: |
+          histogram_quantile(0.99,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le, service)
+          ) > 2
+        for: 5m
+        labels:
+          severity: warning
+          category: slo
+        annotations:
+          summary: "High P99 latency on {{ $labels.service }}"
+          description: "P99 latency is {{ $value | printf \"%.2f\" }}s (threshold: 2s)"
+
+      - alert: HighLatencyP50
+        expr: |
+          histogram_quantile(0.50,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le, service)
+          ) > 0.5
+        for: 10m
+        labels:
+          severity: warning
+          category: slo
+        annotations:
+          summary: "Elevated median latency on {{ $labels.service }}"
+          description: "Median latency is {{ $value | printf \"%.2f\" }}s (threshold: 0.5s)"
+
+      # ── Availability / Pod Health ──────────────────────────────────────
+
+      - alert: PodCrashLooping
+        expr: |
+          rate(kube_pod_container_status_restarts_total[15m]) * 60 * 15 > 3
+        for: 5m
+        labels:
+          severity: critical
+          category: kubernetes
+        annotations:
+          summary: "Pod {{ $labels.pod }} is crash-looping"
+          description: "Container {{ $labels.container }} restarted {{ $value | printf \"%.0f\" }} times in 15 minutes"
+          runbook: "https://wiki.myorg.com/runbooks/crashloopbackoff"
+
+      - alert: DeploymentReplicasMismatch
+        expr: |
+          kube_deployment_spec_replicas != kube_deployment_status_available_replicas
+        for: 5m
+        labels:
+          severity: warning
+          category: kubernetes
+        annotations:
+          summary: "Deployment {{ $labels.deployment }} has fewer replicas than desired"
+          description: "Desired: {{ $value }} — Check pod events with: kubectl describe deploy {{ $labels.deployment }}"
+
+      - alert: ServiceDown
+        expr: |
+          up{job!~"prometheus|alertmanager|node-exporter|cadvisor"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          category: availability
+        annotations:
+          summary: "Service {{ $labels.job }} is down"
+          description: "{{ $labels.instance }} has been unreachable for 2 minutes"
+
+      # ── Resource Saturation ────────────────────────────────────────────
+
+      - alert: ContainerCPUThrottling
+        expr: |
+          (
+            rate(container_cpu_cfs_throttled_seconds_total[5m])
+            /
+            rate(container_cpu_cfs_periods_total[5m])
+          ) * 100 > 25
+        for: 10m
+        labels:
+          severity: warning
+          category: resources
+        annotations:
+          summary: "Container {{ $labels.container }} is CPU throttled"
+          description: "{{ $value | printf \"%.1f\" }}% of CPU time is being throttled. Consider raising cpu limits."
+
+      - alert: ContainerMemoryNearLimit
+        expr: |
+          (
+            container_memory_working_set_bytes
+            /
+            container_spec_memory_limit_bytes
+          ) * 100 > 85
+        for: 5m
+        labels:
+          severity: warning
+          category: resources
+        annotations:
+          summary: "Container {{ $labels.container }} memory near limit"
+          description: "Using {{ $value | printf \"%.1f\" }}% of memory limit — risk of OOMKill"

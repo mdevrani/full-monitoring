@@ -1,0 +1,250 @@
+##############################################################################
+# datadog/datadog-agent.yaml
+# Datadog Agent DaemonSet for GKE
+# Runs on every node — collects logs, metrics, traces, and process data
+##############################################################################
+
+# ── Secret: Store your Datadog API key in GCP Secret Manager, then reference
+#    via External Secrets Operator or create manually:
+#    kubectl create secret generic datadog-secret \
+#      --from-literal=api-key=YOUR_DD_API_KEY \
+#      --from-literal=app-key=YOUR_DD_APP_KEY
+# ─────────────────────────────────────────────────────────────────────────────
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: datadog-agent
+  namespace: monitoring
+  labels:
+    app: datadog-agent
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: datadog-agent
+rules:
+  - apiGroups: [""]
+    resources:
+      - nodes
+      - pods
+      - services
+      - endpoints
+      - events
+      - namespaces
+      - componentstatuses
+      - resourcequotas
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "daemonsets", "statefulsets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["autoscaling"]
+    resources: ["horizontalpodautoscalers"]
+    verbs: ["get", "list", "watch"]
+  - nonResourceURLs: ["/metrics", "/healthz", "/livez", "/readyz"]
+    verbs: ["get"]
+
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: datadog-agent
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: datadog-agent
+subjects:
+  - kind: ServiceAccount
+    name: datadog-agent
+    namespace: monitoring
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: datadog-agent-config
+  namespace: monitoring
+data:
+  # Kubernetes State Metrics integration
+  kubernetes_state.yaml: |
+    init_config:
+    instances:
+      - kube_state_url: http://kube-state-metrics.kube-system.svc.cluster.local:8080/metrics
+
+  # Prometheus scraping integration — picks up annotated pods
+  prometheus.yaml: |
+    init_config:
+    instances:
+      - prometheus_url: http://prometheus.monitoring.svc.cluster.local:9090/metrics
+        namespace: prometheus
+        metrics:
+          - prometheus_tsdb_head_samples_appended_total: samples_appended
+          - prometheus_rule_evaluation_failures_total: rule_eval_failures
+
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: datadog-agent
+  namespace: monitoring
+  labels:
+    app: datadog-agent
+spec:
+  selector:
+    matchLabels:
+      app: datadog-agent
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 10%
+
+  template:
+    metadata:
+      labels:
+        app: datadog-agent
+      annotations:
+        ad.datadoghq.com/datadog-agent.check_names: '["ntp"]'
+    spec:
+      serviceAccountName: datadog-agent
+      hostPID: true
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet
+
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+
+      containers:
+        - name: datadog-agent
+          image: gcr.io/datadoghq/agent:7
+          imagePullPolicy: Always
+
+          env:
+            # ── Core config ───────────────────────────────────────────────
+            - name: DD_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: datadog-secret
+                  key: api-key
+
+            - name: DD_SITE
+              value: "datadoghq.com"
+
+            - name: DD_CLUSTER_NAME
+              value: "my-gke-cluster"           # ← set your cluster name
+
+            - name: DD_ENV
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace  # or set statically
+
+            # ── Kubernetes ────────────────────────────────────────────────
+            - name: DD_KUBERNETES_KUBELET_NODENAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+
+            - name: KUBERNETES
+              value: "yes"
+
+            - name: DD_COLLECT_KUBERNETES_EVENTS
+              value: "true"
+
+            - name: DD_LEADER_ELECTION
+              value: "true"
+
+            # ── APM (distributed tracing) ─────────────────────────────────
+            - name: DD_APM_ENABLED
+              value: "true"
+
+            - name: DD_APM_NON_LOCAL_TRAFFIC
+              value: "true"
+
+            # ── Log collection ────────────────────────────────────────────
+            - name: DD_LOGS_ENABLED
+              value: "true"
+
+            - name: DD_LOGS_CONFIG_CONTAINER_COLLECT_ALL
+              value: "true"
+
+            - name: DD_LOGS_CONFIG_K8S_CONTAINER_USE_FILE
+              value: "true"
+
+            # ── Process monitoring ─────────────────────────────────────────
+            - name: DD_PROCESS_AGENT_ENABLED
+              value: "true"
+
+            # ── Network performance monitoring ─────────────────────────────
+            - name: DD_SYSTEM_PROBE_ENABLED
+              value: "false"                    # Enable for NPM (requires kernel module)
+
+            # ── Dogstatsd ─────────────────────────────────────────────────
+            - name: DD_DOGSTATSD_NON_LOCAL_TRAFFIC
+              value: "true"
+
+            - name: DD_DOGSTATSD_PORT
+              value: "8125"
+
+          ports:
+            - containerPort: 8125
+              name: dogstatsd
+              protocol: UDP
+            - containerPort: 8126
+              name: apm
+              protocol: TCP
+
+          resources:
+            requests:
+              cpu: "200m"
+              memory: "256Mi"
+            limits:
+              cpu: "500m"
+              memory: "512Mi"
+
+          livenessProbe:
+            exec:
+              command: ["agent", "health"]
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            timeoutSeconds: 5
+            failureThreshold: 3
+
+          volumeMounts:
+            - name: dockersocket
+              mountPath: /var/run/docker.sock
+            - name: procdir
+              mountPath: /host/proc
+              readOnly: true
+            - name: cgroups
+              mountPath: /host/sys/fs/cgroup
+              readOnly: true
+            - name: logpodpath
+              mountPath: /var/log/pods
+            - name: logcontainerpath
+              mountPath: /var/log/containers
+            - name: confd
+              mountPath: /conf.d
+              readOnly: true
+
+      volumes:
+        - name: dockersocket
+          hostPath:
+            path: /var/run/docker.sock
+        - name: procdir
+          hostPath:
+            path: /proc
+        - name: cgroups
+          hostPath:
+            path: /sys/fs/cgroup
+        - name: logpodpath
+          hostPath:
+            path: /var/log/pods
+        - name: logcontainerpath
+          hostPath:
+            path: /var/log/containers
+        - name: confd
+          configMap:
+            name: datadog-agent-config
